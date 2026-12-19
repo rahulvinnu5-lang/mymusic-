@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="My Music">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>My Music</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;padding-bottom:130px}
+header{padding:16px;font-size:22px;font-weight:700}
+.bar{display:flex;flex-wrap:wrap;gap:8px;padding:0 16px;align-items:center}
+button,select,input{background:#222;color:#eee;border:1px solid #333;border-radius:8px;padding:8px 10px;font-size:14px}
+button{cursor:pointer}
+label.btn{background:#7c3aed;border:1px solid #7c3aed;color:#fff;border-radius:8px;padding:8px 10px;font-size:14px;cursor:pointer}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;padding:12px 16px}
+.tabs button.on{background:#eee;color:#111}
+ul{list-style:none;margin:0;padding:0 8px}
+li{display:flex;align-items:center;gap:8px;padding:10px 8px;border-bottom:1px solid #222;flex-wrap:wrap}
+li .name{flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+li.playing .name{color:#a78bfa;font-weight:600}
+.player{position:fixed;bottom:0;left:0;right:0;background:#1b1b1b;border-top:1px solid #333;padding:10px 16px calc(10px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+#now{flex:1;min-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+audio{flex:2;min-width:220px}
+.empty{color:#888;padding:20px 8px}
+</style>
+</head>
+<body>
+<header>My Music</header>
+<div class="bar">
+  <label class="btn">+ Add songs<input type="file" id="fileIn" accept="audio/*" multiple hidden></label>
+  <select id="uploadLang"><option>Telugu</option><option>English</option><option>Hindi</option></select>
+  <input type="search" id="search" placeholder="Search songs (any language)">
+</div>
+<div class="tabs" id="tabs"></div>
+<div class="bar"><input type="text" id="plName" placeholder="New playlist name"><button id="addPl">Create playlist</button></div>
+<ul id="list"></ul>
+<div class="player">
+  <div id="now">Nothing playing</div>
+  <audio id="audio" controls></audio>
+  <button id="prev">⏮ Prev</button>
+  <button id="next">Next ⏭</button>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const LANGS = ['Telugu','English','Hindi'];
+const audio = $('#audio');
+let db, tracks = [], view = {lang:'All', pl:null}, q = '', visible = [], nowId = null, url = null, urlId = null;
+let playlists = JSON.parse(localStorage.getItem('myMusicPlaylists') || '[]');
+function savePL(){ localStorage.setItem('myMusicPlaylists', JSON.stringify(playlists)); }
+
+function openDB(){
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('myMusic', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('tracks', {keyPath:'id'});
+    r.onsuccess = () => { db = r.result; res(); };
+    r.onerror = () => rej(r.error);
+  });
+}
+function store(mode){ return db.transaction('tracks', mode).objectStore('tracks'); }
+function run(r){ return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+
+async function loadAll(){
+  tracks = await run(store('readonly').getAll());
+  tracks.sort((a,b) => a.name.localeCompare(b.name));
+  render();
+}
+
+$('#fileIn').onchange = async e => {
+  const lang = $('#uploadLang').value;
+  for (const f of e.target.files) {
+    await run(store('readwrite').put({id: crypto.randomUUID(), name: f.name.replace(/\.[^.]+$/, ''), lang, blob: f}));
+  }
+  e.target.value = '';
+  loadAll();
+};
+
+$('#search').oninput = e => { q = e.target.value.trim().toLowerCase(); render(); };
+
+$('#addPl').onclick = () => {
+  const n = $('#plName').value.trim();
+  if (!n || playlists.some(p => p.name === n)) return;
+  playlists.push({name:n, ids:[]}); savePL(); $('#plName').value = '';
+  view = {lang:null, pl:n}; render();
+};
+
+function setView(v){ view = v; render(); }
+
+function render(){
+  const tabs = $('#tabs'); tabs.textContent = '';
+  for (const l of ['All', ...LANGS]) {
+    const b = document.createElement('button'); b.textContent = l;
+    if (!view.pl && view.lang === l) b.className = 'on';
+    b.onclick = () => setView({lang:l, pl:null});
+    tabs.appendChild(b);
+  }
+  for (const p of playlists) {
+    const b = document.createElement('button'); b.textContent = '♫ ' + p.name;
+    if (view.pl === p.name) b.className = 'on';
+    b.onclick = () => setView({lang:null, pl:p.name});
+    tabs.appendChild(b);
+  }
+
+  let list = tracks;
+  if (view.pl) {
+    const p = playlists.find(x => x.name === view.pl);
+    list = (p ? p.ids : []).map(id => tracks.find(t => t.id === id)).filter(Boolean);
+  } else if (view.lang !== 'All') {
+    list = tracks.filter(t => t.lang === view.lang);
+  }
+  if (q) list = list.filter(t => t.name.toLowerCase().includes(q));
+  visible = list.map(t => t.id);
+
+  const ul = $('#list'); ul.textContent = '';
+  if (!list.length) {
+    const li = document.createElement('li'); li.className = 'empty';
+    li.textContent = tracks.length ? 'No songs match.' : 'Tap "+ Add songs" to upload your MP3s.';
+    ul.appendChild(li);
+  }
+  for (const t of list) {
+    const li = document.createElement('li');
+    if (t.id === nowId) li.className = 'playing';
+
+    const play = document.createElement('button'); play.textContent = '▶'; play.onclick = () => playId(t.id);
+
+    const name = document.createElement('span'); name.className = 'name'; name.textContent = t.name;
+    name.onclick = () => playId(t.id);
+
+    const lang = document.createElement('select');
+    for (const l of LANGS) { const o = document.createElement('option'); o.textContent = l; if (l === t.lang) o.selected = true; lang.appendChild(o); }
+    lang.onchange = async () => { t.lang = lang.value; await run(store('readwrite').put(t)); render(); };
+
+    const addSel = document.createElement('select');
+    const d = document.createElement('option'); d.textContent = '+ playlist'; addSel.appendChild(d);
+    for (const p of playlists) { const o = document.createElement('option'); o.textContent = p.name; addSel.appendChild(o); }
+    addSel.onchange = () => {
+      const p = playlists.find(x => x.name === addSel.value);
+      if (p && !p.ids.includes(t.id)) { p.ids.push(t.id); savePL(); }
+      render();
+    };
+
+    const del = document.createElement('button'); del.textContent = '🗑';
+    del.onclick = async () => {
+      if (!confirm('Delete "' + t.name + '"?')) return;
+      await run(store('readwrite').delete(t.id));
+      playlists.forEach(p => p.ids = p.ids.filter(i => i !== t.id)); savePL();
+      if (nowId === t.id) { audio.pause(); nowId = null; $('#now').textContent = 'Nothing playing'; }
+      loadAll();
+    };
+
+    li.append(play, name, lang, addSel, del);
+    ul.appendChild(li);
+  }
+}
+
+function playId(id){
+  const t = tracks.find(x => x.id === id); if (!t) return;
+  if (urlId !== id) {
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(t.blob); urlId = id;
+  }
+  audio.src = url; audio.play();
+  nowId = id; $('#now').textContent = t.name + ' · ' + t.lang;
+  render();
+}
+function step(d){
+  const i = visible.indexOf(nowId); const j = i + d;
+  if (j >= 0 && j < visible.length) playId(visible[j]);
+}
+$('#next').onclick = () => step(1);
+$('#prev').onclick = () => step(-1);
+audio.onended = () => step(1);
+
+openDB().then(loadAll);
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+</script>
+</body></html>
